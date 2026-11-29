@@ -24,6 +24,7 @@ static BOOL gBusy;
 static BOOL gBooted;
 static dispatch_queue_t gQueue;
 static void (*gDeliverMany)(NSString *, NSArray *, void (^)(BOOL));
+static void (*gGoToList)(void);
 
 #pragma mark - 日志
 
@@ -113,6 +114,11 @@ static void findDeliver(void) {
     if (sym) {
         gDeliverMany = (void (*)(NSString *, NSArray *, void (^)(BOOL)))sym;
         blog(@"[init] _deliverMany=%p base=%p", (void *)sym, (void *)base);
+    }
+    uintptr_t gl = findSymbol(base, "_goToList");
+    if (gl) {
+        gGoToList = (void (*)(void))gl;
+        blog(@"[init] _goToList=%p", (void *)gl);
     }
 }
 
@@ -489,15 +495,15 @@ static void doTick(void) {
             }
             NSString *name = contactName(cid);
             if (!name.length) {
-                blog(@"[t]  no name cid=%@ content=%@", cid, content);
+                blog(@"[t]  no name dir=%@ cid=%@ content=%@", dir, cid, content);
                 continue;
             }
             NSString *reply = renderMatch(content, cfg, name, cid);
             if (!reply.length) {
-                blog(@"[m] no match: \"%@\" (cid=%@ name=%@)", content, cid, name);
+                blog(@"[m] no match: \"%@\" (dir=%@ cid=%@ name=%@)", content, dir, cid, name);
                 continue;
             }
-            blog(@"[m] HIT: \"%@\" -> \"%@\" (cid=%@ name=%@)", content, reply, cid, name);
+            blog(@"[m] HIT: \"%@\" -> \"%@\" (dir=%@ cid=%@ name=%@)", content, reply, dir, cid, name);
             pendingName = name;
             pendingText = reply;
             break;
@@ -525,7 +531,14 @@ static void doTick(void) {
 
     blog(@"[s] deliver -> %@ : %@ (delay=%.1fs)", name, text, delay);
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), gQueue, ^{
+    // 强制先回到会话列表，避免“当前界面有输入框”被 _ensureChat 误判成已经在目标会话
+    if (gGoToList) {
+        gGoToList();
+        blog(@"[s] goToList ok");
+    }
+
+    double wait = delay + (gGoToList ? 0.6 : 0.0);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), gQueue, ^{
         gDeliverMany(name, @[text], ^(BOOL ok) {
             if (finished) return;
             finished = YES;

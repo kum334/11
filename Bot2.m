@@ -21,6 +21,7 @@ static NSString *gDbRoot;
 static NSMutableDictionary<NSString *, NSNumber *> *gCursors;
 static NSMutableDictionary<NSString *, NSValue *> *gDbs;
 static BOOL gBusy;
+static long long gLaunchMs;
 static BOOL gBooted;
 static dispatch_queue_t gQueue;
 static void (*gDeliverMany)(NSString *, NSArray *, void (^)(BOOL));
@@ -264,11 +265,15 @@ static NSString *contactName(NSString *cid) {
 static long long cursorFor(NSString *dir) {
     NSNumber *n = gCursors[dir];
     if (n) return n.longLongValue;
-    if (gBooted) { gCursors[dir] = @0; return 0; }
+    // 启动后新出现的会话：只处理启动之后的消息，绝不回放历史
+    if (gBooted) { gCursors[dir] = @(gLaunchMs); return gLaunchMs; }
     NSString *db = [[gDbRoot stringByAppendingPathComponent:dir] stringByAppendingPathComponent:@"new_chatMessageTable.sqlite"];
     NSArray *rows = dbQuery(db, @"SELECT MAX(sendTime) AS m FROM chatMessageTable", @[]);
-    long long v = 0;
-    if (rows.count && rows[0][@"m"] != [NSNull null]) v = [rows[0][@"m"] longLongValue];
+    long long v = gLaunchMs;
+    if (rows.count && rows[0][@"m"] != [NSNull null]) {
+        long long m = [rows[0][@"m"] longLongValue];
+        if (m > v) v = m;
+    }
     gCursors[dir] = @(v);
     return v;
 }
@@ -594,6 +599,7 @@ static void Bot2Init(void) {
     gCursors = [NSMutableDictionary dictionary];
     gDbs = [NSMutableDictionary dictionary];
     gBooted = NO;
+    gLaunchMs = (long long)([[NSDate date] timeIntervalSince1970] * 1000.0);
 
     [[NSFileManager defaultManager] createDirectoryAtPath:gBotDir
                               withIntermediateDirectories:YES attributes:nil error:nil];
@@ -609,7 +615,7 @@ static void Bot2Init(void) {
             }
         }
         gBooted = YES;
-        blog(@"[init] booted cursors=%lu", (unsigned long)gCursors.count);
+        blog(@"[init] booted launch=%lld cursors=%lu", gLaunchMs, (unsigned long)gCursors.count);
         scheduleNext();
     });
 }

@@ -1,23 +1,32 @@
 name: build-loghud
+
 on:
   push:
   workflow_dispatch:
+
 jobs:
   build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+
       - name: Setup Theos
         run: |
-          brew install ldid xz
+          brew install xz || true
+          brew install ldid || true
           export THEOS=$RUNNER_TEMP/theos
+          rm -rf "$THEOS"
           git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          rm -rf "$THEOS/sdks"
           git clone --depth 1 https://github.com/theos/sdks.git "$THEOS/sdks"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
       - name: Build
         run: make
+
       - name: Show output
         run: find .theos -name '*.dylib' -print
+
       - uses: actions/upload-artifact@v4
         with:
           name: LogHUD

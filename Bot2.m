@@ -23,6 +23,7 @@ static NSMutableDictionary<NSString *, NSValue *> *gDbs;
 static BOOL gBusy;
 static long long gLaunchMs;
 static BOOL gBooted;
+static BOOL gWasEnabled;
 static dispatch_queue_t gQueue;
 static void (*gDeliverMany)(NSString *, NSArray *, void (^)(BOOL));
 static void (*gGoToList)(void);
@@ -450,7 +451,36 @@ static void doTick(void) {
         enabled = [en boolValue];
     }
     if (!enabled) {
-        blog(@"[t] paused");
+        gWasEnabled = NO;
+        blog(@"[t] paused（只推进游标，不回）");
+        for (NSDictionary *c in conversations()) {
+            NSString *dir = c[@"dir"];
+            long long since = cursorFor(dir);
+            NSString *db = [[gDbRoot stringByAppendingPathComponent:dir] stringByAppendingPathComponent:@"new_chatMessageTable.sqlite"];
+            NSArray *rows = dbQuery(db, @"SELECT msgId, sendTime FROM chatMessageTable WHERE sendFlag = 0 AND sendTime > ? ORDER BY sendTime ASC LIMIT 50", @[@(since)]);
+            for (NSDictionary *row in rows) {
+                id tv = row[@"sendTime"];
+                if (![tv isKindOfClass:[NSNumber class]]) continue;
+                long long tt = [tv longLongValue];
+                if (tt > gCursors[dir].longLongValue) gCursors[dir] = @(tt);
+            }
+        }
+        gBusy = NO;
+        scheduleNext();
+        return;
+    }
+    if (!gWasEnabled) {
+        // 刚从“暂停”切到“开启”：把所有会话游标压到当前最新，暂停期间的消息全部跳过
+        for (NSDictionary *c in conversations()) {
+            NSString *dir = c[@"dir"];
+            NSString *db = [[gDbRoot stringByAppendingPathComponent:dir] stringByAppendingPathComponent:@"new_chatMessageTable.sqlite"];
+            NSArray *rows = dbQuery(db, @"SELECT MAX(sendTime) AS m FROM chatMessageTable", @[]);
+            long long v = 0;
+            if (rows.count && rows[0][@"m"] != [NSNull null]) v = [rows[0][@"m"] longLongValue];
+            gCursors[dir] = @(v);
+        }
+        gWasEnabled = YES;
+        blog(@"[t] enabled -> rebaseline cursors（暂停期间消息已跳过）");
         gBusy = NO;
         scheduleNext();
         return;

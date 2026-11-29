@@ -425,6 +425,7 @@ static NSString *renderMatch(NSString *text, NSDictionary *cfg, NSString *name, 
 static void scheduleNext(void);
 
 static void doTick(void) {
+    @try {
     if (gBusy) {
         blog(@"[t] busy=1 skip");
         scheduleNext();
@@ -533,12 +534,19 @@ static void doTick(void) {
 
     // 强制先回到会话列表，避免“当前界面有输入框”被 _ensureChat 误判成已经在目标会话
     if (gGoToList) {
-        gGoToList();
-        blog(@"[s] goToList ok");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            @try {
+                gGoToList();
+                blog(@"[s] goToList ok (main)");
+            } @catch (NSException *e) {
+                blog(@"[x] goToList exception %@: %@", e.name, e.reason);
+            }
+        });
     }
 
     double wait = delay + (gGoToList ? 0.6 : 0.0);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), gQueue, ^{
+        @try {
         gDeliverMany(name, @[text], ^(BOOL ok) {
             if (finished) return;
             finished = YES;
@@ -548,6 +556,12 @@ static void doTick(void) {
                 scheduleNext();
             });
         });
+        } @catch (NSException *e) {
+            blog(@"[x] deliver exception %@: %@", e.name, e.reason);
+            finished = YES;
+            gBusy = NO;
+            scheduleNext();
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25.0 * NSEC_PER_SEC)), gQueue, ^{
             if (finished) return;
             finished = YES;
@@ -556,6 +570,11 @@ static void doTick(void) {
             scheduleNext();
         });
     });
+    } @catch (NSException *e) {
+        blog(@"[x] tick exception %@: %@", e.name, e.reason);
+        gBusy = NO;
+        scheduleNext();
+    }
 }
 
 static void scheduleNext(void) {

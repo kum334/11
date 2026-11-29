@@ -1,10 +1,15 @@
 #import <UIKit/UIKit.h>
 
-// LogHUD：在 App 里悬浮显示 Documents/55bot/bot.log 的最后 12 行。
-// 只读文件 + 更新 UILabel，不做任何代码 hook，不需要 JIT。
+// LogHUD v3
+// - 可滚动的 UITextView，显示【完整 bot.log】+【完整 pricing.json】
+// - 每秒刷新，保留滚动位置
+// - 只读文件 + 更新 UI，不做任何代码 hook
 
-static UILabel *gHUD = nil;
+static UITextView *gView = nil;
+static UIButton *gToggle = nil;
 static NSString *gLogPath = nil;
+static NSString *gPricingPath = nil;
+static BOOL gCollapsed = NO;
 
 static UIWindow *currentKeyWindow(void) {
     if (@available(iOS 13.0, *)) {
@@ -18,72 +23,120 @@ static UIWindow *currentKeyWindow(void) {
     return UIApplication.sharedApplication.keyWindow;
 }
 
+static void layoutHUD(void) {
+    UIWindow *w = currentKeyWindow();
+    if (!w) return;
+    CGFloat width = w.bounds.size.width;
+    CGFloat height = gCollapsed ? 34.0 : 360.0;
+    gView.frame = CGRectMake(6, 44, width - 12, height);
+    gToggle.frame = CGRectMake(width - 12 - 34, 46, 32, 28);
+}
+
 static void ensureHUD(void) {
     UIWindow *w = currentKeyWindow();
     if (!w) return;
-    if (!gHUD) {
+    if (!gView) {
         CGFloat width = w.bounds.size.width;
-        gHUD = [[UILabel alloc] initWithFrame:CGRectMake(6, 54, width - 12, 200)];
-        gHUD.numberOfLines = 0;
-        gHUD.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightRegular];
-        gHUD.textColor = [UIColor colorWithRed:0.55 green:1.0 blue:0.55 alpha:1.0];
-        gHUD.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.78];
-        gHUD.layer.cornerRadius = 6;
-        gHUD.layer.masksToBounds = YES;
-        gHUD.userInteractionEnabled = NO;
-        gHUD.textAlignment = NSTextAlignmentLeft;
-        gHUD.text = @"[LogHUD] 等待 bot.log ...";
+        gView = [[UITextView alloc] initWithFrame:CGRectMake(6, 44, width - 12, 360)];
+        gView.editable = NO;
+        gView.selectable = NO;
+        gView.scrollEnabled = YES;
+        gView.alwaysBounceVertical = YES;
+        gView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.82];
+        gView.textColor = [UIColor colorWithRed:0.55 green:1.0 blue:0.55 alpha:1.0];
+        gView.font = [UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightRegular];
+        gView.layer.cornerRadius = 6;
+        gView.layer.masksToBounds = YES;
+        gView.textContainerInset = UIEdgeInsetsMake(4, 4, 4, 4);
+        gView.text = @"[LogHUD] 启动中 ...";
+
+        gToggle = [UIButton buttonWithType:UIButtonTypeSystem];
+        gToggle.frame = CGRectMake(width - 46, 46, 32, 28);
+        [gToggle setTitle:@"缩小" forState:UIControlStateNormal];
+        gToggle.titleLabel.font = [UIFont systemFontOfSize:10];
+        [gToggle setTitleColor:[UIColor yellowColor] forState:UIControlStateNormal];
+        gToggle.backgroundColor = [UIColor colorWithWhite:0.2 alpha:0.9];
+        gToggle.layer.cornerRadius = 5;
+        __weak typeof(gToggle) weakBtn = gToggle;
+        [gToggle addAction:[UIAction actionWithHandler:^(UIAction *a) {
+            gCollapsed = !gCollapsed;
+            [weakBtn setTitle:(gCollapsed ? @"展开" : @"缩小") forState:UIControlStateNormal];
+            layoutHUD();
+        }] forControlEvents:UIControlEventTouchUpInside];
     }
-    if (gHUD.superview != w) {
-        [gHUD removeFromSuperview];
-        [w addSubview:gHUD];
-        [w bringSubviewToFront:gHUD];
+    if (gView.superview != w) {
+        [gView removeFromSuperview];
+        [w addSubview:gView];
     }
+    if (gToggle.superview != w) {
+        [gToggle removeFromSuperview];
+        [w addSubview:gToggle];
+    }
+    [w bringSubviewToFront:gView];
+    [w bringSubviewToFront:gToggle];
+    layoutHUD();
 }
 
-static void setHUDText(NSString *text) {
+static NSString *readAll(NSString *path) {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+}
+
+static NSString *prettyPricing(void) {
+    NSData *data = [NSData dataWithContentsOfFile:gPricingPath];
+    if (!data) return @"(pricing.json 不存在)";
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (!obj) return @"(pricing.json 解析失败)";
+    NSData *pretty = [NSJSONSerialization dataWithJSONObject:obj
+                                                     options:NSJSONWritingPrettyPrinted
+                                                       error:nil];
+    if (!pretty) return @"(pricing.json 格式化失败)";
+    return [[NSString alloc] initWithData:pretty encoding:NSUTF8StringEncoding];
+}
+
+static void refresh(void) {
+    NSString *log = readAll(gLogPath);
+    if (!log) log = @"(bot.log 不存在)";
+    NSString *pricing = prettyPricing();
+
+    NSString *text = [NSString stringWithFormat:
+                      @"===== bot.log =====\n%@\n\n===== pricing.json =====\n%@",
+                      log, pricing];
+
     dispatch_async(dispatch_get_main_queue(), ^{
         ensureHUD();
-        if (gHUD) gHUD.text = text;
+        if (!gView) return;
+        if (gCollapsed) {
+            gView.text = [NSString stringWithFormat:@"[LogHUD] 已收起（%lu 字节日志）",
+                          (unsigned long)log.length];
+            return;
+        }
+        CGPoint offset = gView.contentOffset;
+        gView.text = text;
+        CGFloat maxY = MAX(0, gView.contentSize.height - gView.bounds.size.height);
+        if (offset.y >= maxY - 30) {
+            gView.contentOffset = CGPointMake(0, MAX(0, gView.contentSize.height - gView.bounds.size.height));
+        } else {
+            gView.contentOffset = offset;
+        }
     });
-}
-
-static void pollLog(void) {
-    if (gLogPath.length == 0) return;
-
-    NSData *data = [NSData dataWithContentsOfFile:gLogPath];
-    if (!data) {
-        setHUDText([NSString stringWithFormat:@"[LogHUD] 找不到 bot.log\n%@", gLogPath]);
-        return;
-    }
-    NSString *s = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    if (!s) return;
-
-    NSArray<NSString *> *all = [s componentsSeparatedByString:@"\n"];
-    NSUInteger start = all.count > 12 ? all.count - 12 : 0;
-    NSMutableArray<NSString *> *tail = [NSMutableArray array];
-    for (NSUInteger i = start; i < all.count; i++) {
-        NSString *line = all[i];
-        if (line.length > 0) [tail addObject:line];
-    }
-    NSString *text = [NSString stringWithFormat:@"[LogHUD] 55bot/bot.log\n%@",
-                      [tail componentsJoinedByString:@"\n"]];
-    setHUDText(text);
 }
 
 __attribute__((constructor))
 static void LogHUDInit(void) {
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     gLogPath = [docs stringByAppendingPathComponent:@"55bot/bot.log"];
+    gPricingPath = [docs stringByAppendingPathComponent:@"55bot/pricing.json"];
 
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         ensureHUD();
-        pollLog();
+        refresh();
         [NSTimer scheduledTimerWithTimeInterval:1.0
                                         repeats:YES
                                           block:^(NSTimer *timer) {
-            pollLog();
+            refresh();
         }];
     });
 }

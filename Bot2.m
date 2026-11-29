@@ -265,15 +265,11 @@ static NSString *contactName(NSString *cid) {
 static long long cursorFor(NSString *dir) {
     NSNumber *n = gCursors[dir];
     if (n) return n.longLongValue;
-    // 启动后新出现的会话：只处理启动之后的消息，绝不回放历史
-    if (gBooted) { gCursors[dir] = @(gLaunchMs); return gLaunchMs; }
+    // 第一次看到这个会话：游标直接设成当前最新一条，历史消息全部跳过
     NSString *db = [[gDbRoot stringByAppendingPathComponent:dir] stringByAppendingPathComponent:@"new_chatMessageTable.sqlite"];
     NSArray *rows = dbQuery(db, @"SELECT MAX(sendTime) AS m FROM chatMessageTable", @[]);
-    long long v = gLaunchMs;
-    if (rows.count && rows[0][@"m"] != [NSNull null]) {
-        long long m = [rows[0][@"m"] longLongValue];
-        if (m > v) v = m;
-    }
+    long long v = 0;
+    if (rows.count && rows[0][@"m"] != [NSNull null]) v = [rows[0][@"m"] longLongValue];
     gCursors[dir] = @(v);
     return v;
 }
@@ -484,6 +480,12 @@ static void doTick(void) {
             long long t = [tv isKindOfClass:[NSNumber class]] ? [tv longLongValue] : 0;
             if (t > gCursors[dir].longLongValue) gCursors[dir] = @(t);
 
+            // 启动后 5 秒内的消息一律跳过，躲开启动时的批量同步
+            if (t < gLaunchMs + 3000) {
+                blog(@"[t]  skip startup t=%lld id=%@ content=%@", t, row[@"msgId"], row[@"content"]);
+                continue;
+            }
+
             id del = row[@"isLogicDelete"];
             if ([del isKindOfClass:[NSString class]] && [del isEqualToString:@"1"]) {
                 blog(@"[t]  skip deleted id=%@", row[@"msgId"]);
@@ -509,7 +511,7 @@ static void doTick(void) {
                 blog(@"[m] no match: \"%@\" (dir=%@ cid=%@ name=%@)", content, dir, cid, name);
                 continue;
             }
-            blog(@"[m] HIT: \"%@\" -> \"%@\" (dir=%@ cid=%@ name=%@)", content, reply, dir, cid, name);
+            blog(@"[m] HIT: \"%@\" -> \"%@\" (dir=%@ cid=%@ name=%@ t=%lld id=%@)", content, reply, dir, cid, name, t, row[@"msgId"]);
             pendingName = name;
             pendingText = reply;
             break;

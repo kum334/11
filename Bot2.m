@@ -56,7 +56,8 @@ static void blog(NSString *fmt, ...) {
     if ([attrs fileSize] > 300000) {
         NSData *all = [NSData dataWithContentsOfFile:gLogPath];
         if (all.length > 60000) {
-            [all.subdataWithRange:NSMakeRange(all.length - 60000, 60000) writeToFile:gLogPath atomically:YES];
+            NSData *tail = [all subdataWithRange:NSMakeRange(all.length - 60000, 60000)];
+            [tail writeToFile:gLogPath atomically:YES];
         }
     }
     NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:gLogPath];
@@ -111,7 +112,7 @@ static void findDeliver(void) {
     uintptr_t sym = findSymbol(base, "_deliverMany");
     if (sym) {
         gDeliverMany = (void (*)(NSString *, NSArray *, void (^)(BOOL)))sym;
-        blog("[init] _deliverMany=%p base=%p", (void *)sym, (void *)base);
+        blog(@"[init] _deliverMany=%p base=%p", (void *)sym, (void *)base);
     }
 }
 
@@ -124,7 +125,7 @@ static sqlite3 *dbHandle(NSString *path) {
     int rc = sqlite3_open_v2(path.UTF8String, &db, SQLITE_OPEN_READONLY, NULL);
     if (rc != SQLITE_OK) {
         if (db) sqlite3_close(db);
-        blog("[db] open FAIL %@ rc=%d", path.lastPathComponent, rc);
+        blog(@"[db] open FAIL %@ rc=%d", path.lastPathComponent, rc);
         return NULL;
     }
     sqlite3_busy_timeout(db, 2000);
@@ -137,7 +138,7 @@ static NSArray<NSDictionary *> *dbQuery(NSString *path, NSString *sql, NSArray *
     if (!db) return @[];
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &st, NULL) != SQLITE_OK) {
-        blog("[db] prepare FAIL %@: %s", sql, sqlite3_errmsg(db));
+        blog(@"[db] prepare FAIL %@: %s", sql, sqlite3_errmsg(db));
         return @[];
     }
     int idx = 1;
@@ -210,7 +211,7 @@ static NSString *detectDbRoot(void) {
 static void ensureDbRoot(void) {
     if (gDbRoot && [[NSFileManager defaultManager] fileExistsAtPath:[gDbRoot stringByAppendingPathComponent:@"new_RecentMessageTable.sqlite"]]) return;
     gDbRoot = detectDbRoot();
-    blog("[db] root=%@", gDbRoot ? gDbRoot.lastPathComponent : @"未登录/未找到");
+    blog(@"[db] root=%@", gDbRoot ? gDbRoot.lastPathComponent : @"未登录/未找到");
 }
 
 static NSArray<NSDictionary *> *conversations(void) {
@@ -419,7 +420,7 @@ static void scheduleNext(void);
 
 static void doTick(void) {
     if (gBusy) {
-        blog("[t] busy=1 skip");
+        blog(@"[t] busy=1 skip");
         scheduleNext();
         return;
     }
@@ -429,7 +430,7 @@ static void doTick(void) {
     ensureDbRoot();
     NSDictionary *cfg = loadConfig();
     NSArray *rules = cfg[@"rules"];
-    blog("[t] tick root=%@ rules=%lu enabled=%@ deliver=%d",
+    blog(@"[t] tick root=%@ rules=%lu enabled=%@ deliver=%d",
          gDbRoot.lastPathComponent ?: @"nil",
          (unsigned long)([rules isKindOfClass:[NSArray class]] ? rules.count : 0),
          cfg[@"enabled"] ?: @"?", gDeliverMany != NULL);
@@ -441,13 +442,13 @@ static void doTick(void) {
         enabled = [en boolValue];
     }
     if (!enabled) {
-        blog("[t] paused");
+        blog(@"[t] paused");
         gBusy = NO;
         scheduleNext();
         return;
     }
     if (!gDeliverMany) {
-        blog("[t] _deliverMany 未找到，Bot.dylib 可能没加载");
+        blog(@"[t] _deliverMany 未找到，Bot.dylib 可能没加载");
         gBusy = NO;
         scheduleNext();
         return;
@@ -462,11 +463,9 @@ static void doTick(void) {
         NSString *cid = c[@"cid"];
         long long since = cursorFor(dir);
         NSString *db = [[gDbRoot stringByAppendingPathComponent:dir] stringByAppendingPathComponent:@"new_chatMessageTable.sqlite"];
-        NSString *sql = @"SELECT msgId, sendUid, sendTime, content, messageType, isLogicDelete, chatType, atMe "
-                         "FROM chatMessageTable WHERE sendFlag = 0 AND sendTime > ? "
-                         "ORDER BY sendTime ASC LIMIT 20";
+        NSString *sql = @"SELECT msgId, sendUid, sendTime, content, messageType, isLogicDelete, chatType, atMe FROM chatMessageTable WHERE sendFlag = 0 AND sendTime > ? ORDER BY sendTime ASC LIMIT 20";
         NSArray *rows = dbQuery(db, sql, @[@(since)]);
-        blog("[t] conv %@ cursor=%lld rows=%lu", dir, since, (unsigned long)rows.count);
+        blog(@"[t] conv %@ cursor=%lld rows=%lu", dir, since, (unsigned long)rows.count);
 
         for (NSDictionary *row in rows) {
             id tv = row[@"sendTime"];
@@ -475,30 +474,30 @@ static void doTick(void) {
 
             id del = row[@"isLogicDelete"];
             if ([del isKindOfClass:[NSString class]] && [del isEqualToString:@"1"]) {
-                blog("[t]  skip deleted id=%@", row[@"msgId"]);
+                blog(@"[t]  skip deleted id=%@", row[@"msgId"]);
                 continue;
             }
             NSString *content = row[@"content"];
             if (![content isKindOfClass:[NSString class]] || !content.length) {
-                blog("[t]  skip empty id=%@", row[@"msgId"]);
+                blog(@"[t]  skip empty id=%@", row[@"msgId"]);
                 continue;
             }
             id mt = row[@"messageType"];
             if ([mt isKindOfClass:[NSString class]] && ![mt isEqualToString:@"0"]) {
-                blog("[t]  skip non-text type=%@ content=%@", mt, content);
+                blog(@"[t]  skip non-text type=%@ content=%@", mt, content);
                 continue;
             }
             NSString *name = contactName(cid);
             if (!name.length) {
-                blog("[t]  no name cid=%@ content=%@", cid, content);
+                blog(@"[t]  no name cid=%@ content=%@", cid, content);
                 continue;
             }
             NSString *reply = renderMatch(content, cfg, name, cid);
             if (!reply.length) {
-                blog("[m] no match: \"%@\" (cid=%@ name=%@)", content, cid, name);
+                blog(@"[m] no match: \"%@\" (cid=%@ name=%@)", content, cid, name);
                 continue;
             }
-            blog("[m] HIT: \"%@\" -> \"%@\" (cid=%@ name=%@)", content, reply, cid, name);
+            blog(@"[m] HIT: \"%@\" -> \"%@\" (cid=%@ name=%@)", content, reply, cid, name);
             pendingName = name;
             pendingText = reply;
             break;
@@ -524,13 +523,13 @@ static void doTick(void) {
     NSString *text = pendingText;
     __block BOOL finished = NO;
 
-    blog("[s] deliver -> %@ : %@ (delay=%.1fs)", name, text, delay);
+    blog(@"[s] deliver -> %@ : %@ (delay=%.1fs)", name, text, delay);
 
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), gQueue, ^{
         gDeliverMany(name, @[text], ^(BOOL ok) {
             if (finished) return;
             finished = YES;
-            blog("[s] deliver callback ok=%d -> %@", ok, text);
+            blog(@"[s] deliver callback ok=%d -> %@", ok, text);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), gQueue, ^{
                 gBusy = NO;
                 scheduleNext();
@@ -539,7 +538,7 @@ static void doTick(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25.0 * NSEC_PER_SEC)), gQueue, ^{
             if (finished) return;
             finished = YES;
-            blog("[s] deliver TIMEOUT 25s -> %@", text);
+            blog(@"[s] deliver TIMEOUT 25s -> %@", text);
             gBusy = NO;
             scheduleNext();
         });
@@ -567,7 +566,7 @@ static void Bot2Init(void) {
     [[NSFileManager defaultManager] createDirectoryAtPath:gBotDir
                               withIntermediateDirectories:YES attributes:nil error:nil];
 
-    blog("=== Bot2 启动 ===");
+    blog(@"=== Bot2 启动 ===");
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), gQueue, ^{
         findDeliver();
         ensureDbRoot();
@@ -578,7 +577,7 @@ static void Bot2Init(void) {
             }
         }
         gBooted = YES;
-        blog("[init] booted cursors=%lu", (unsigned long)gCursors.count);
+        blog(@"[init] booted cursors=%lu", (unsigned long)gCursors.count);
         scheduleNext();
     });
 }
